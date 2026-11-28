@@ -62,7 +62,9 @@ func newFakeServer(t *testing.T, fixedNamespace string, objs ...client.Object) *
 	for _, o := range objs {
 		builder.WithObjects(o)
 	}
-	return &Server{client: builder.Build(), fixedNamespace: fixedNamespace}
+	cs, err := NewClusterSet([]*Cluster{{Client: builder.Build()}})
+	require.NoError(t, err)
+	return &Server{clusters: cs, fixedNamespace: fixedNamespace}
 }
 
 func TestListScans_Cluster(t *testing.T) {
@@ -252,15 +254,23 @@ func TestGetClusterStatus(t *testing.T) {
 	_, out, err := s.getClusterStatus(context.Background(), nil, getClusterStatusIn{})
 	require.NoError(t, err)
 
-	assert.Equal(t, 2, out.TotalNodeScans)
-	assert.Equal(t, 2, out.TotalClusterScans)
-	assert.Equal(t, []string{"cs-live"}, out.RunningClusterScans)
-	assert.Equal(t, 1, out.ActiveSchedules)
-	assert.Equal(t, 1, out.SuspendedSchedules)
-	assert.Equal(t, 1, out.InfectedNodes)
-	assert.Equal(t, []string{"node-a"}, out.InfectedNodesList)
-	require.NotNil(t, out.LastScheduleTime)
-	assert.Equal(t, "2026-03-01T12:00:00Z", *out.LastScheduleTime)
+	// Single-cluster mode: exactly one untagged entry plus totals.
+	require.Len(t, out.Clusters, 1)
+	assert.Empty(t, out.Clusters[0].Cluster)
+	detail := out.Clusters[0].clusterStatusDetail
+	assert.Equal(t, 2, detail.TotalNodeScans)
+	assert.Equal(t, 2, detail.TotalClusterScans)
+	assert.Equal(t, []string{"cs-live"}, detail.RunningClusterScans)
+	assert.Equal(t, 1, detail.ActiveSchedules)
+	assert.Equal(t, 1, detail.SuspendedSchedules)
+	assert.Equal(t, 1, detail.InfectedNodes)
+	assert.Equal(t, []string{"node-a"}, detail.InfectedNodesList)
+	require.NotNil(t, detail.LastScheduleTime)
+	assert.Equal(t, "2026-03-01T12:00:00Z", *detail.LastScheduleTime)
+
+	assert.Equal(t, 1, out.Totals.Clusters)
+	assert.Equal(t, 2, out.Totals.TotalNodeScans)
+	assert.Equal(t, 1, out.Totals.InfectedNodes)
 }
 
 func TestListSchedules(t *testing.T) {

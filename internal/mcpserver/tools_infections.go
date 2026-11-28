@@ -37,10 +37,15 @@ type listInfectionsIn struct {
 	NodeName string `json:"nodeName,omitempty"`
 	// Restrict to a single virus signature name (substring match).
 	Virus string `json:"virus,omitempty"`
+	// Cluster to search. Omit to aggregate every cluster the server
+	// exposes (single-cluster servers ignore it).
+	Cluster string `json:"cluster,omitempty" jsonschema:"cluster name; omit to aggregate all clusters"`
 }
 
 // infection is an infected file found on a node.
 type infection struct {
+	// Cluster the infection was found on. Set only in multi-cluster mode.
+	Cluster    string   `json:"cluster,omitempty"`
 	Node       string   `json:"node"`
 	Namespace  string   `json:"namespace"`
 	ScanName   string   `json:"scanName"`
@@ -60,12 +65,51 @@ type listInfectionsOut struct {
 func (s *Server) listInfections(ctx context.Context, req *mcp.CallToolRequest, in listInfectionsIn) (*mcp.CallToolResult, listInfectionsOut, error) {
 	ns := s.resolveNamespace(in.Namespace)
 
-	var list clamavv1beta1.NodeScanList
-	if err := s.client.List(ctx, &list, client.InNamespace(ns)); err != nil {
-		return nil, listInfectionsOut{}, fmt.Errorf("listing NodeScans: %w", err)
+	targets, err := s.clustersFor(in.Cluster)
+	if err != nil {
+		return nil, listInfectionsOut{}, err
 	}
+	multi := !s.clusters.Single()
 
 	out := listInfectionsOut{}
+	for _, t := range targets {
+		infections, truncated, err := listInfectionsOnCluster(ctx, t.Client, ns, in)
+		if err != nil {
+			return nil, listInfectionsOut{}, fmt.Errorf("%s: %w", t.label(), err)
+		}
+		if truncated {
+			out.Truncated = true
+		}
+		if multi {
+			for i := range infections {
+				infections[i].Cluster = t.Name
+			}
+		}
+		out.Infections = append(out.Infections, infections...)
+	}
+	out.Count = len(out.Infections)
+
+	sort.Slice(out.Infections, func(a, b int) bool {
+		x, y := out.Infections[a], out.Infections[b]
+		if x.Cluster != y.Cluster {
+			return x.Cluster < y.Cluster
+		}
+		return x.Node < y.Node ||
+			(x.Node == y.Node && x.Path < y.Path)
+	})
+	return nil, out, nil
+}
+
+// listInfectionsOnCluster collects the infected files of one cluster,
+// applying the scan/node/virus filters.
+func listInfectionsOnCluster(ctx context.Context, c client.Client, ns string, in listInfectionsIn) ([]infection, bool, error) {
+	var list clamavv1beta1.NodeScanList
+	if err := c.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		return nil, false, fmt.Errorf("listing NodeScans: %w", err)
+	}
+
+	var out []infection
+	truncated := false
 	for i := range list.Items {
 		scan := &list.Items[i]
 		if in.ScanName != "" && scan.Name != in.ScanName {
@@ -78,13 +122,13 @@ func (s *Server) listInfections(ctx context.Context, req *mcp.CallToolRequest, i
 			continue
 		}
 		if scan.Status.InfectedFilesTruncated {
-			out.Truncated = true
+			truncated = true
 		}
 		for _, f := range scan.Status.InfectedFiles {
 			if in.Virus != "" && !matchesVirus(f.Viruses, in.Virus) {
 				continue
 			}
-			out.Infections = append(out.Infections, infection{
+			out = append(out, infection{
 				Node:       scan.Spec.NodeName,
 				Namespace:  scan.Namespace,
 				ScanName:   scan.Name,
@@ -95,14 +139,7 @@ func (s *Server) listInfections(ctx context.Context, req *mcp.CallToolRequest, i
 			})
 		}
 	}
-	out.Count = len(out.Infections)
-
-	sort.Slice(out.Infections, func(a, b int) bool {
-		return out.Infections[a].Node < out.Infections[b].Node ||
-			(out.Infections[a].Node == out.Infections[b].Node &&
-				out.Infections[a].Path < out.Infections[b].Path)
-	})
-	return nil, out, nil
+	return out, truncated, nil
 }
 
 // matchesVirus reports whether any virus name contains the given substring
@@ -123,6 +160,9 @@ func matchesVirus(viruses []string, needle string) bool {
 type getClusterStatusIn struct {
 	// Namespace to inspect. Omit for all namespaces (unless the server was started with --namespace).
 	Namespace string `json:"namespace,omitempty"`
+	// Cluster to inspect. Required when the server exposes several
+	// clusters; omit to aggregate every cluster.
+	Cluster string `json:"cluster,omitempty" jsonschema:"cluster name; omit to aggregate all clusters"`
 }
 
 type phaseCount struct {
@@ -130,7 +170,8 @@ type phaseCount struct {
 	Count int    `json:"count"`
 }
 
-type getClusterStatusOut struct {
+// clusterStatusDetail is the ClamAV operational overview of one cluster.
+type clusterStatusDetail struct {
 	NodeScansByPhase    []phaseCount `json:"nodeScansByPhase,omitempty"`
 	ClusterScansByPhase []phaseCount `json:"clusterScansByPhase,omitempty"`
 	TotalNodeScans      int          `json:"totalNodeScans"`
@@ -145,13 +186,72 @@ type getClusterStatusOut struct {
 	InfectedNodesList   []string     `json:"infectedNodesList,omitempty"`
 }
 
+// clusterStatus is a per-cluster entry of the get_cluster_status output.
+type clusterStatus struct {
+	// Cluster name. Omitted when the server exposes a single cluster.
+	Cluster string `json:"cluster,omitempty"`
+	// Embedded per-cluster fields (nodeScansByPhase, totals, ...).
+	clusterStatusDetail
+}
+
+// clusterStatusTotals sums the counters of every cluster.
+type clusterStatusTotals struct {
+	Clusters           int   `json:"clusters"`
+	TotalNodeScans     int   `json:"totalNodeScans"`
+	TotalClusterScans  int   `json:"totalClusterScans"`
+	TotalFilesScanned  int64 `json:"totalFilesScanned"`
+	TotalFilesInfected int64 `json:"totalFilesInfected"`
+	InfectedNodes      int   `json:"infectedNodes"`
+}
+
+// getClusterStatusOut is the output of the get_cluster_status tool: one
+// entry per cluster plus aggregated totals.
+type getClusterStatusOut struct {
+	// Per-cluster status, in server order. Exactly one entry when the
+	// server exposes a single cluster.
+	Clusters []clusterStatus `json:"clusters"`
+	// Totals aggregates the per-cluster counters.
+	Totals clusterStatusTotals `json:"totals"`
+}
+
 func (s *Server) getClusterStatus(ctx context.Context, req *mcp.CallToolRequest, in getClusterStatusIn) (*mcp.CallToolResult, getClusterStatusOut, error) {
 	ns := s.resolveNamespace(in.Namespace)
+
+	targets, err := s.clustersFor(in.Cluster)
+	if err != nil {
+		return nil, getClusterStatusOut{}, err
+	}
+	multi := !s.clusters.Single()
+
 	out := getClusterStatusOut{}
+	for _, t := range targets {
+		detail, err := clusterStatusOnCluster(ctx, t.Client, ns)
+		if err != nil {
+			return nil, getClusterStatusOut{}, fmt.Errorf("%s: %w", t.label(), err)
+		}
+		entry := clusterStatus{clusterStatusDetail: detail}
+		if multi {
+			entry.Cluster = t.Name
+		}
+		out.Clusters = append(out.Clusters, entry)
+
+		out.Totals.TotalNodeScans += detail.TotalNodeScans
+		out.Totals.TotalClusterScans += detail.TotalClusterScans
+		out.Totals.TotalFilesScanned += detail.TotalFilesScanned
+		out.Totals.TotalFilesInfected += detail.TotalFilesInfected
+		out.Totals.InfectedNodes += detail.InfectedNodes
+	}
+	out.Totals.Clusters = len(out.Clusters)
+	return nil, out, nil
+}
+
+// clusterStatusOnCluster computes the operational overview of one cluster.
+func clusterStatusOnCluster(ctx context.Context, c client.Client, ns string) (clusterStatusDetail, error) {
+	out := clusterStatusDetail{}
 
 	var nodeList clamavv1beta1.NodeScanList
-	if err := s.client.List(ctx, &nodeList, client.InNamespace(ns)); err != nil {
-		return nil, getClusterStatusOut{}, fmt.Errorf("listing NodeScans: %w", err)
+	if err := c.List(ctx, &nodeList, client.InNamespace(ns)); err != nil {
+		return clusterStatusDetail{}, fmt.Errorf("listing NodeScans: %w", err)
 	}
 	phaseCounts := map[string]int{}
 	infectedNodes := map[string]bool{}
@@ -170,8 +270,8 @@ func (s *Server) getClusterStatus(ctx context.Context, req *mcp.CallToolRequest,
 	out.NodeScansByPhase = toPhaseCounts(phaseCounts)
 
 	var clusterList clamavv1beta1.ClusterScanList
-	if err := s.client.List(ctx, &clusterList, client.InNamespace(ns)); err != nil {
-		return nil, getClusterStatusOut{}, fmt.Errorf("listing ClusterScans: %w", err)
+	if err := c.List(ctx, &clusterList, client.InNamespace(ns)); err != nil {
+		return clusterStatusDetail{}, fmt.Errorf("listing ClusterScans: %w", err)
 	}
 	clusterPhaseCounts := map[string]int{}
 	for i := range clusterList.Items {
@@ -203,8 +303,8 @@ func (s *Server) getClusterStatus(ctx context.Context, req *mcp.CallToolRequest,
 	}
 
 	var scheduleList clamavv1beta1.ScanScheduleList
-	if err := s.client.List(ctx, &scheduleList, client.InNamespace(ns)); err != nil {
-		return nil, getClusterStatusOut{}, fmt.Errorf("listing ScanSchedules: %w", err)
+	if err := c.List(ctx, &scheduleList, client.InNamespace(ns)); err != nil {
+		return clusterStatusDetail{}, fmt.Errorf("listing ScanSchedules: %w", err)
 	}
 	for i := range scheduleList.Items {
 		if scheduleList.Items[i].Spec.Suspend {
@@ -217,7 +317,7 @@ func (s *Server) getClusterStatus(ctx context.Context, req *mcp.CallToolRequest,
 	if len(infectedNodes) > 0 {
 		out.InfectedNodesList = sortedKeys(infectedNodes)
 	}
-	return nil, out, nil
+	return out, nil
 }
 
 func toPhaseCounts(m map[string]int) []phaseCount {
@@ -258,5 +358,5 @@ func (o listInfectionsOut) auditInfo() []any { return []any{"count", o.Count} }
 
 // auditInfo exposes get_cluster_status counters for the audit trail.
 func (o getClusterStatusOut) auditInfo() []any {
-	return []any{"totalFilesInfected", o.TotalFilesInfected, "infectedNodes", o.InfectedNodes}
+	return []any{"clusters", o.Totals.Clusters, "totalFilesInfected", o.Totals.TotalFilesInfected, "infectedNodes", o.Totals.InfectedNodes}
 }

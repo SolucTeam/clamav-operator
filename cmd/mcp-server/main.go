@@ -29,6 +29,12 @@ limitations under the License.
 //
 //     clamav-operator-mcp --transport=http --http-addr=:8080 --auth=tokenreview
 //
+// Multi-cluster: pass several comma-separated kubeconfig paths to
+// --kubeconfig (one mono-context kubeconfig per target cluster, the
+// context name being the cluster name). Tools then aggregate results
+// across clusters and accept an optional "cluster" parameter. Requires
+// auth=oidc or auth=none.
+//
 // On stdio, all logging goes to stderr (stdout carries the MCP protocol).
 // On HTTP, logs go to stdout for container log collection.
 package main
@@ -138,23 +144,37 @@ func main() {
 
 	mcpserver.SetVersion(mcpVersion)
 
-	k8sClient, cfg, err := mcpserver.NewClientWithConfig()
-	if err != nil {
-		log.Error(err, "unable to build Kubernetes client")
+	// controller-runtime registers the --kubeconfig flag; read its value
+	// after Parse. Comma-separated paths enable multi-cluster mode (one
+	// mono-context kubeconfig per target cluster; the context name is the
+	// cluster name). Empty selects the ambient credentials.
+	var kubeconfigs []string
+	if f := flag.Lookup("kubeconfig"); f != nil {
+		kubeconfigs = mcpserver.SplitKubeconfigPaths(f.Value.String())
+	}
+	if len(kubeconfigs) > 1 && authMode == mcpserver.AuthTokenReview {
+		fmt.Fprintln(os.Stderr, "auth=tokenreview only supports a single cluster; use --auth=oidc or --auth=none for multi-cluster deployments")
 		os.Exit(1)
 	}
+
+	clusters, err := mcpserver.NewKubeconfigClusterSet(kubeconfigs)
+	if err != nil {
+		log.Error(err, "unable to build Kubernetes clients")
+		os.Exit(1)
+	}
+	log.Info("kubernetes clusters configured", "names", clusters.Names())
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	switch transport {
 	case "stdio":
-		if err := mcpserver.Run(ctx, k8sClient, namespace); err != nil {
+		if err := mcpserver.Run(ctx, clusters, namespace); err != nil {
 			log.Error(err, "MCP server exited with error")
 			os.Exit(1)
 		}
 	case "http":
-		if err := mcpserver.RunHTTP(ctx, httpAddr, authMode, k8sClient, cfg, namespace, oidcCfgPtr); err != nil {
+		if err := mcpserver.RunHTTP(ctx, httpAddr, authMode, clusters, namespace, oidcCfgPtr); err != nil {
 			log.Error(err, "MCP server exited with error")
 			os.Exit(1)
 		}

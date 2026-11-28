@@ -73,6 +73,11 @@ spec:
         - --oidc-ca-file=/etc/mcp-oidc-ca/{{ .Values.mcpServer.oidc.caKey }}
         {{- end }}
         {{- end }}
+        {{- with .Values.mcpServer.clusterKubeconfigs }}
+        # Multi-cluster mode: one mono-context kubeconfig per target
+        # cluster; the context name is the cluster name.
+        - --kubeconfig={{- range $i, $c := . }}{{ if $i }},{{ end }}/etc/mcp-clusters/{{ $c.name }}/{{ $c.key | default "kubeconfig" }}{{ end }}
+        {{- end }}
         ports:
         - name: http
           containerPort: {{ regexFind "[0-9]+$" (.Values.mcpServer.httpAddr | default ":8080") }}
@@ -92,17 +97,32 @@ spec:
           {{- toYaml .Values.mcpServer.securityContext | nindent 10 }}
         resources:
           {{- toYaml .Values.mcpServer.resources | nindent 10 }}
-        {{- if and (eq .Values.mcpServer.auth "oidc") .Values.mcpServer.oidc.caSecret }}
+        {{- if or (and (eq .Values.mcpServer.auth "oidc") .Values.mcpServer.oidc.caSecret) .Values.mcpServer.clusterKubeconfigs }}
         volumeMounts:
+        {{- if and (eq .Values.mcpServer.auth "oidc") .Values.mcpServer.oidc.caSecret }}
         - name: oidc-ca
           mountPath: /etc/mcp-oidc-ca
           readOnly: true
         {{- end }}
-      {{- if and (eq .Values.mcpServer.auth "oidc") .Values.mcpServer.oidc.caSecret }}
+        {{- range .Values.mcpServer.clusterKubeconfigs }}
+        - name: cluster-kubeconfig-{{ .name }}
+          mountPath: /etc/mcp-clusters/{{ .name }}
+          readOnly: true
+        {{- end }}
+        {{- end }}
+      {{- if or (and (eq .Values.mcpServer.auth "oidc") .Values.mcpServer.oidc.caSecret) .Values.mcpServer.clusterKubeconfigs }}
       volumes:
+      {{- if and (eq .Values.mcpServer.auth "oidc") .Values.mcpServer.oidc.caSecret }}
       - name: oidc-ca
         secret:
           secretName: {{ .Values.mcpServer.oidc.caSecret }}
+      {{- end }}
+      {{- range .Values.mcpServer.clusterKubeconfigs }}
+      - name: cluster-kubeconfig-{{ .name }}
+        secret:
+          secretName: {{ required "clusterKubeconfigs entry needs secretName" .secretName }}
+          defaultMode: 0o400
+      {{- end }}
       {{- end }}
       {{- with .Values.mcpServer.nodeSelector }}
       nodeSelector:

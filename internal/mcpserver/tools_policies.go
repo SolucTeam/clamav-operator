@@ -29,10 +29,15 @@ import (
 type listPoliciesIn struct {
 	// Namespace to list policies in. Omit for all namespaces (unless the server was started with --namespace).
 	Namespace string `json:"namespace,omitempty"`
+	// Cluster to list policies on. Omit to aggregate every cluster the
+	// server exposes (single-cluster servers ignore it).
+	Cluster string `json:"cluster,omitempty" jsonschema:"cluster name; omit to aggregate all clusters"`
 }
 
 // policySummary is a compact view of a ScanPolicy.
 type policySummary struct {
+	// Cluster the policy belongs to. Set only in multi-cluster mode.
+	Cluster         string   `json:"cluster,omitempty"`
 	Namespace       string   `json:"namespace"`
 	Name            string   `json:"name"`
 	Paths           []string `json:"paths"`
@@ -54,13 +59,38 @@ type listPoliciesOut struct {
 func (s *Server) listPolicies(ctx context.Context, req *mcp.CallToolRequest, in listPoliciesIn) (*mcp.CallToolResult, listPoliciesOut, error) {
 	ns := s.resolveNamespace(in.Namespace)
 
-	// ScanPolicy only exists in v1alpha1 (no v1beta1 version yet).
-	var list clamavv1alpha1.ScanPolicyList
-	if err := s.client.List(ctx, &list, client.InNamespace(ns)); err != nil {
-		return nil, listPoliciesOut{}, fmt.Errorf("listing ScanPolicies: %w", err)
+	targets, err := s.clustersFor(in.Cluster)
+	if err != nil {
+		return nil, listPoliciesOut{}, err
 	}
+	multi := !s.clusters.Single()
 
 	out := listPoliciesOut{}
+	for _, t := range targets {
+		policies, err := listPoliciesOnCluster(ctx, t.Client, ns)
+		if err != nil {
+			return nil, listPoliciesOut{}, fmt.Errorf("%s: %w", t.label(), err)
+		}
+		if multi {
+			for i := range policies {
+				policies[i].Cluster = t.Name
+			}
+		}
+		out.Policies = append(out.Policies, policies...)
+	}
+	out.Count = len(out.Policies)
+	return nil, out, nil
+}
+
+// listPoliciesOnCluster lists the ScanPolicies of one cluster.
+func listPoliciesOnCluster(ctx context.Context, c client.Client, ns string) ([]policySummary, error) {
+	// ScanPolicy only exists in v1alpha1 (no v1beta1 version yet).
+	var list clamavv1alpha1.ScanPolicyList
+	if err := c.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		return nil, fmt.Errorf("listing ScanPolicies: %w", err)
+	}
+
+	out := make([]policySummary, 0, len(list.Items))
 	for i := range list.Items {
 		p := &list.Items[i]
 		psum := policySummary{
@@ -94,10 +124,9 @@ func (s *Server) listPolicies(ctx context.Context, req *mcp.CallToolRequest, in 
 				psum.Notifications = append(psum.Notifications, "teams")
 			}
 		}
-		out.Policies = append(out.Policies, psum)
+		out = append(out, psum)
 	}
-	out.Count = len(out.Policies)
-	return nil, out, nil
+	return out, nil
 }
 
 // auditInfo exposes list_policies counters for the audit trail.

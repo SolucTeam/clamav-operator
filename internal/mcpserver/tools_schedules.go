@@ -29,10 +29,15 @@ import (
 type listSchedulesIn struct {
 	// Namespace to list schedules in. Omit for all namespaces (unless the server was started with --namespace).
 	Namespace string `json:"namespace,omitempty"`
+	// Cluster to list schedules on. Omit to aggregate every cluster the
+	// server exposes (single-cluster servers ignore it).
+	Cluster string `json:"cluster,omitempty" jsonschema:"cluster name; omit to aggregate all clusters"`
 }
 
 // scheduleSummary is a compact view of a ScanSchedule.
 type scheduleSummary struct {
+	// Cluster the schedule belongs to. Set only in multi-cluster mode.
+	Cluster            string  `json:"cluster,omitempty"`
 	Namespace          string  `json:"namespace"`
 	Name               string  `json:"name"`
 	Cron               string  `json:"cron"`
@@ -54,15 +59,40 @@ type listSchedulesOut struct {
 func (s *Server) listSchedules(ctx context.Context, req *mcp.CallToolRequest, in listSchedulesIn) (*mcp.CallToolResult, listSchedulesOut, error) {
 	ns := s.resolveNamespace(in.Namespace)
 
-	var list clamavv1beta1.ScanScheduleList
-	if err := s.client.List(ctx, &list, client.InNamespace(ns)); err != nil {
-		return nil, listSchedulesOut{}, fmt.Errorf("listing ScanSchedules: %w", err)
+	targets, err := s.clustersFor(in.Cluster)
+	if err != nil {
+		return nil, listSchedulesOut{}, err
 	}
+	multi := !s.clusters.Single()
 
 	out := listSchedulesOut{}
+	for _, t := range targets {
+		schedules, err := listSchedulesOnCluster(ctx, t.Client, ns)
+		if err != nil {
+			return nil, listSchedulesOut{}, fmt.Errorf("%s: %w", t.label(), err)
+		}
+		if multi {
+			for i := range schedules {
+				schedules[i].Cluster = t.Name
+			}
+		}
+		out.Schedules = append(out.Schedules, schedules...)
+	}
+	out.Count = len(out.Schedules)
+	return nil, out, nil
+}
+
+// listSchedulesOnCluster lists the ScanSchedules of one cluster.
+func listSchedulesOnCluster(ctx context.Context, c client.Client, ns string) ([]scheduleSummary, error) {
+	var list clamavv1beta1.ScanScheduleList
+	if err := c.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		return nil, fmt.Errorf("listing ScanSchedules: %w", err)
+	}
+
+	out := make([]scheduleSummary, 0, len(list.Items))
 	for i := range list.Items {
 		sched := &list.Items[i]
-		out.Schedules = append(out.Schedules, scheduleSummary{
+		out = append(out, scheduleSummary{
 			Namespace:          sched.Namespace,
 			Name:               sched.Name,
 			Cron:               sched.Spec.Schedule,
@@ -76,8 +106,7 @@ func (s *Server) listSchedules(ctx context.Context, req *mcp.CallToolRequest, in
 			ScanPolicy:         sched.Spec.ClusterScan.ScanPolicy,
 		})
 	}
-	out.Count = len(out.Schedules)
-	return nil, out, nil
+	return out, nil
 }
 
 // auditInfo exposes list_schedules counters for the audit trail.

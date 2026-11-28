@@ -1099,6 +1099,19 @@ mcpServer:
     # introspection) when the NetworkPolicy is enabled.
     egressCIDRs: []
 
+  # Multi-cluster mode: kubeconfigs of the remote clusters the MCP server
+  # exposes, mounted from Secrets in the release namespace (typically
+  # synced from Vault by ExternalSecrets). Each entry contributes
+  # /etc/mcp-clusters/<name>/<key> to the comma-separated --kubeconfig
+  # argument; the cluster display name is the kubeconfig context name.
+  # Tools then aggregate results across clusters and accept an optional
+  # "cluster" parameter. Requires auth: oidc (or none for local dev).
+  # Leave empty for single-cluster (ambient) mode.
+  clusterKubeconfigs: []
+  # - name: main
+  #   secretName: kubeconfig-zex-prod-main
+  #   key: kubeconfig   # optional, defaults to "kubeconfig"
+
   # Restrict every tool to a single namespace. Empty = all namespaces the
   # caller's RBAC allows.
   namespace: ""

@@ -26,9 +26,6 @@ package mcpserver
 
 import (
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/rest"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlcfg "sigs.k8s.io/controller-runtime/pkg/client/config"
 
 	clamavv1alpha1 "github.com/SolucTeam/clamav-operator/api/v1alpha1"
 	clamavv1beta1 "github.com/SolucTeam/clamav-operator/api/v1beta1"
@@ -42,31 +39,4 @@ func Scheme() *runtime.Scheme {
 	_ = clamavv1beta1.AddToScheme(scheme)
 	_ = clamavv1alpha1.AddToScheme(scheme)
 	return scheme
-}
-
-// NewClient builds a controller-runtime client using the standard config
-// resolution order (handled by controller-runtime):
-//
-//  1. the --kubeconfig flag (auto-registered by controller-runtime)
-//  2. the KUBECONFIG environment variable
-//  3. the in-cluster service account config
-//  4. $HOME/.kube/config
-func NewClient() (client.Client, error) {
-	c, _, err := NewClientWithConfig()
-	if err != nil {
-		return nil, err
-	}
-	return c, nil
-}
-
-// NewClientWithConfig is NewClient but also returns the underlying
-// rest.Config, needed e.g. by the HTTP authenticator to create
-// TokenReviews and to clone per-caller configs.
-func NewClientWithConfig() (client.Client, *rest.Config, error) {
-	cfg := ctrlcfg.GetConfigOrDie()
-	c, err := client.New(cfg, client.Options{Scheme: Scheme()})
-	if err != nil {
-		return nil, nil, err
-	}
-	return c, cfg, nil
 }

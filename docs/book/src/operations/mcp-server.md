@@ -181,11 +181,55 @@ Unauthenticated requests get `401` before any MCP processing. The MCP ServiceAcc
 needs `system:auth-delegator` — a sensitive but standard delegation right, scoped
 to this dedicated ServiceAccount.
 
-### Multi-cluster
+### Multi-cluster: one MCP server for a whole environment
 
-Run **one MCP server per cluster**, each registered as a separate MCP server in your
-client (`clamav-operator-prod`, `clamav-operator-staging`, ...) with its own URL and
-token. A single instance only serves the cluster it runs in.
+A single MCP server can expose **several clusters at once**. Pass one
+mono-context kubeconfig file per target cluster, comma-separated:
+
+```bash
+clamav-operator-mcp --transport=http --auth=oidc \
+  --oidc-issuer-url=https://issuer.example.com \
+  --oidc-audience=clamav-prod \
+  --kubeconfig=/etc/clusters/main/kubeconfig,/etc/clusters/dmz/kubeconfig,/etc/clusters/observability/kubeconfig
+```
+
+The **cluster name is the kubeconfig context name** — each file must hold
+exactly one context (or set `current-context`). Deployment-wise, each
+kubeconfig lives in a Secret (typically synced from Vault by an
+ExternalSecret) and the chart wires everything:
+
+```yaml
+mcpServer:
+  enabled: true
+  auth: oidc
+  # ... oidc block ...
+  clusterKubeconfigs:
+  - name: main
+    secretName: kubeconfig-zex-prod-main
+  - name: dmz
+    secretName: kubeconfig-zex-prod-dmz
+```
+
+In multi-cluster mode:
+
+- listing tools (`list_scans`, `list_infections`, `get_cluster_status`,
+  `list_schedules`, `list_policies`) **aggregate every cluster**; each
+  result entry carries a `cluster` field;
+- `cluster` is also an **optional input** to target one cluster;
+- `get_scan` **requires** `cluster` (a scan name is only unique within a
+  cluster);
+- `get_cluster_status` returns one entry per cluster plus aggregated
+  `totals`.
+
+Single-cluster deployments (no `clusterKubeconfigs`) keep the exact same
+output shape as before — no `cluster` field, no required parameter.
+
+> Multi-cluster requires `auth: oidc` (or `none` for local development):
+> `tokenreview` validates tokens against one local API server and cannot
+> span clusters. The remote clusters must hold a ServiceAccount whose only
+> extra right is impersonating the expected group (see the
+> `clamav-mcp-agent` pattern in the GitOps repository); the kubeconfig
+> carries that agent's token.
 
 ## Flags
 
@@ -204,7 +248,7 @@ token. A single instance only serves the cluster it runs in.
 | `--oidc-introspection-url` | RFC 7662 introspection endpoint for revocation checks (optional) | http |
 | `--oidc-client-id` / `--oidc-client-secret` | Introspection credentials (optional) | http |
 | `--oidc-ca-file` | PEM CA bundle verifying the issuer TLS certificate (optional) | http |
-| `--kubeconfig` | Path to a kubeconfig file (auto-registered by controller-runtime; defaults to `$KUBECONFIG`, in-cluster, then `~/.kube/config`) | both |
+| `--kubeconfig` | Kubeconfig path(s), comma-separated for multi-cluster mode (one mono-context kubeconfig per cluster, name = context name; defaults to `$KUBECONFIG`, in-cluster, then `~/.kube/config`) | both |
 | `--version` | Print version and exit | both |
 
 ## Development mode (stdio)

@@ -34,11 +34,16 @@ type listScansIn struct {
 	// Namespace to list scans in. Omit for all namespaces (unless the server was started with --namespace).
 	Namespace string `json:"namespace,omitempty"`
 	// Filter by phase: Pending, Running, Completed or Failed.
-	Phase string `json:"phase,omitempty" jsonschema:"filter by phase: Pending, Running, Completed or Failed"`
+	Phase string `json:"phase,omitempty" jsonschema:"filter by phase: Pending, Running, Completed, Failed"`
+	// Cluster to list scans on. Omit to aggregate every cluster the
+	// server exposes (single-cluster servers ignore it).
+	Cluster string `json:"cluster,omitempty" jsonschema:"cluster name; omit to aggregate all clusters"`
 }
 
 // scanSummary is a compact view of a NodeScan or ClusterScan.
 type scanSummary struct {
+	// Cluster the scan belongs to. Set only in multi-cluster mode.
+	Cluster        string  `json:"cluster,omitempty"`
 	Kind           string  `json:"kind"`
 	Namespace      string  `json:"namespace"`
 	Name           string  `json:"name"`
@@ -73,37 +78,60 @@ func (s *Server) listScans(ctx context.Context, req *mcp.CallToolRequest, in lis
 	}
 	ns := s.resolveNamespace(in.Namespace)
 
+	targets, err := s.clustersFor(in.Cluster)
+	if err != nil {
+		return nil, listScansOut{}, err
+	}
+	multi := !s.clusters.Single()
+
+	out := listScansOut{}
+	for _, t := range targets {
+		scans, err := listScansOnCluster(ctx, t.Client, ns, kind, in.Phase)
+		if err != nil {
+			return nil, listScansOut{}, fmt.Errorf("%s: %w", t.label(), err)
+		}
+		if multi {
+			for i := range scans {
+				scans[i].Cluster = t.Name
+			}
+		}
+		out.Scans = append(out.Scans, scans...)
+	}
+	out.Count = len(out.Scans)
+	return nil, out, nil
+}
+
+// listScansOnCluster lists NodeScans or ClusterScans on one cluster.
+func listScansOnCluster(ctx context.Context, c client.Client, ns, kind, phase string) ([]scanSummary, error) {
 	switch kind {
 	case "node":
 		var list clamavv1beta1.NodeScanList
-		if err := s.client.List(ctx, &list, client.InNamespace(ns)); err != nil {
-			return nil, listScansOut{}, fmt.Errorf("listing NodeScans: %w", err)
+		if err := c.List(ctx, &list, client.InNamespace(ns)); err != nil {
+			return nil, fmt.Errorf("listing NodeScans: %w", err)
 		}
-		out := listScansOut{}
+		out := make([]scanSummary, 0, len(list.Items))
 		for i := range list.Items {
-			ns := &list.Items[i]
-			if in.Phase != "" && string(ns.Status.Phase) != in.Phase {
+			n := &list.Items[i]
+			if phase != "" && string(n.Status.Phase) != phase {
 				continue
 			}
-			out.Scans = append(out.Scans, nodeScanSummary(ns))
+			out = append(out, nodeScanSummary(n))
 		}
-		out.Count = len(out.Scans)
-		return nil, out, nil
+		return out, nil
 	default: // cluster
 		var list clamavv1beta1.ClusterScanList
-		if err := s.client.List(ctx, &list, client.InNamespace(ns)); err != nil {
-			return nil, listScansOut{}, fmt.Errorf("listing ClusterScans: %w", err)
+		if err := c.List(ctx, &list, client.InNamespace(ns)); err != nil {
+			return nil, fmt.Errorf("listing ClusterScans: %w", err)
 		}
-		out := listScansOut{}
+		out := make([]scanSummary, 0, len(list.Items))
 		for i := range list.Items {
 			cs := &list.Items[i]
-			if in.Phase != "" && string(cs.Status.Phase) != in.Phase {
+			if phase != "" && string(cs.Status.Phase) != phase {
 				continue
 			}
-			out.Scans = append(out.Scans, clusterScanSummary(cs))
+			out = append(out, clusterScanSummary(cs))
 		}
-		out.Count = len(out.Scans)
-		return nil, out, nil
+		return out, nil
 	}
 }
 
@@ -115,6 +143,9 @@ type getScanIn struct {
 	Namespace string `json:"namespace,omitempty"`
 	// Name of the scan resource.
 	Name string `json:"name" jsonschema:"name of the scan resource"`
+	// Cluster holding the scan. Required when the server exposes several
+	// clusters.
+	Cluster string `json:"cluster,omitempty" jsonschema:"cluster name; required in multi-cluster mode"`
 }
 
 // nodeScanDetail reports per-node results of a ClusterScan.
@@ -129,6 +160,8 @@ type nodeScanDetail struct {
 }
 
 type getScanOut struct {
+	// Cluster the scan belongs to. Set only in multi-cluster mode.
+	Cluster        string           `json:"cluster,omitempty"`
 	Kind           string           `json:"kind"`
 	Namespace      string           `json:"namespace"`
 	Name           string           `json:"name"`
@@ -170,25 +203,34 @@ func (s *Server) getScan(ctx context.Context, req *mcp.CallToolRequest, in getSc
 	}
 	ns := s.resolveNamespace(in.Namespace)
 
+	t, err := s.oneCluster(in.Cluster)
+	if err != nil {
+		return nil, getScanOut{}, err
+	}
+
 	if kind == "node" {
 		var nsr clamavv1beta1.NodeScan
-		if err := s.client.Get(ctx, client.ObjectKey{Namespace: ns, Name: in.Name}, &nsr); err != nil {
+		if err := t.Client.Get(ctx, client.ObjectKey{Namespace: ns, Name: in.Name}, &nsr); err != nil {
 			if apierrors.IsNotFound(err) {
-				return nil, getScanOut{}, fmt.Errorf("NodeScan %q not found in namespace %q", in.Name, ns)
+				return nil, getScanOut{}, fmt.Errorf("%s: NodeScan %q not found in namespace %q", t.label(), in.Name, ns)
 			}
-			return nil, getScanOut{}, fmt.Errorf("getting NodeScan %s/%s: %w", ns, in.Name, err)
+			return nil, getScanOut{}, fmt.Errorf("%s: getting NodeScan %s/%s: %w", t.label(), ns, in.Name, err)
 		}
-		return nil, nodeScanDetailOut(&nsr), nil
+		out := nodeScanDetailOut(&nsr)
+		out.Cluster = t.Name
+		return nil, out, nil
 	}
 
 	var cs clamavv1beta1.ClusterScan
-	if err := s.client.Get(ctx, client.ObjectKey{Namespace: ns, Name: in.Name}, &cs); err != nil {
+	if err := t.Client.Get(ctx, client.ObjectKey{Namespace: ns, Name: in.Name}, &cs); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, getScanOut{}, fmt.Errorf("ClusterScan %q not found in namespace %q", in.Name, ns)
+			return nil, getScanOut{}, fmt.Errorf("%s: ClusterScan %q not found in namespace %q", t.label(), in.Name, ns)
 		}
-		return nil, getScanOut{}, fmt.Errorf("getting ClusterScan %s/%s: %w", ns, in.Name, err)
+		return nil, getScanOut{}, fmt.Errorf("%s: getting ClusterScan %s/%s: %w", t.label(), ns, in.Name, err)
 	}
-	return nil, clusterScanDetailOut(&cs), nil
+	out := clusterScanDetailOut(&cs)
+	out.Cluster = t.Name
+	return nil, out, nil
 }
 
 // --- summary/detail builders (pure, unit-testable) ---

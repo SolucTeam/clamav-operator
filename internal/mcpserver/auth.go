@@ -65,31 +65,27 @@ func ParseAuthMode(s string) (AuthMode, error) {
 }
 
 // AuthenticatedRequest carries the result of authenticating an HTTP
-// request: the caller identity (for audit) and the Kubernetes client to
-// use for every call of this request.
+// request: the caller identity (for audit) and the set of clusters
+// (per-caller clients) to use for every call of this request.
 type AuthenticatedRequest struct {
 	// Identity is the authenticated principal, e.g.
 	// "system:serviceaccount:security:alice".
 	Identity string
 
-	// Client executes calls with the caller's credentials. In AuthNone
-	// mode it is the ambient client.
-	Client client.Client
+	// Clusters executes calls with the caller's credentials. In AuthNone
+	// mode it is the ambient cluster set.
+	Clusters *ClusterSet
 }
 
-// Authenticator turns HTTP Bearer tokens into per-caller clients.
+// Authenticator turns HTTP Bearer tokens into per-caller cluster sets.
 type Authenticator struct {
 	// mode selects the authentication strategy.
 	mode AuthMode
 
-	// ambient is the client running with the server's own credentials
-	// (pod ServiceAccount in-cluster, kubeconfig locally). It is used to
-	// create TokenReviews and, in AuthNone mode, to serve all requests.
-	ambient client.Client
-
-	// ambientConfig is the rest.Config behind ambient, cloned per request
-	// and re-bound to the caller's token.
-	ambientConfig *rest.Config
+	// ambient is the server's own cluster set (pod ServiceAccount
+	// in-cluster, kubeconfig(s) locally). It is used to create
+	// TokenReviews and, in AuthNone mode, to serve all requests.
+	ambient *ClusterSet
 
 	// createTokenReview validates a token against the API server. It is a
 	// field (not a direct call) so tests can inject a fake reviewer.
@@ -97,34 +93,39 @@ type Authenticator struct {
 
 	// buildCallerClient binds the ambient config to the caller's token.
 	// A field so tests can inject a fake client.
-	buildCallerClient func(token string) (client.Client, error)
+	buildCallerClient func(token string) (*ClusterSet, error)
 
 	// oidc validates JWTs in AuthOIDC mode; nil in the other modes.
 	oidc *oidcValidator
 
-	// buildImpersonatedClient builds a client impersonating an OIDC
-	// identity. A field so tests can inject a fake client.
-	buildImpersonatedClient func(identity *OIDCIdentity) (client.Client, error)
+	// buildImpersonatedClusters builds per-cluster clients impersonating
+	// an OIDC identity. A field so tests can inject a fake builder.
+	buildImpersonatedClusters func(identity *OIDCIdentity) (*ClusterSet, error)
 }
 
-// NewAuthenticator builds an Authenticator from the ambient configuration.
+// NewAuthenticator builds an Authenticator from the ambient cluster set.
 // oidcCfg is required in AuthOIDC mode and ignored otherwise.
-func NewAuthenticator(mode AuthMode, ambient client.Client, ambientConfig *rest.Config, oidcCfg *OIDCConfig) *Authenticator {
-	a := &Authenticator{mode: mode, ambient: ambient, ambientConfig: ambientConfig}
+func NewAuthenticator(mode AuthMode, ambient *ClusterSet, oidcCfg *OIDCConfig) *Authenticator {
+	a := &Authenticator{mode: mode, ambient: ambient}
 	a.createTokenReview = a.tokenReview
-	a.buildCallerClient = a.callerClient
-	a.buildImpersonatedClient = a.impersonatedClient
+	a.buildCallerClient = a.callerClusters
+	a.buildImpersonatedClusters = func(identity *OIDCIdentity) (*ClusterSet, error) {
+		return a.ambient.impersonate(identity.Groups)
+	}
 	if oidcCfg != nil {
 		a.oidc = newOIDCValidator(*oidcCfg)
 	}
 	return a
 }
 
-// callerClient clones the ambient rest.Config and re-binds it to the
-// caller's token. BearerTokenFile must be cleared so the pod's own token
-// never leaks into requests.
-func (a *Authenticator) callerClient(token string) (client.Client, error) {
-	cfg := rest.CopyConfig(a.ambientConfig)
+// callerClusters clones the first cluster's rest.Config and re-binds it to
+// the caller's token. BearerTokenFile must be cleared so the pod's own
+// token never leaks into requests. TokenReview only ever works against
+// the local API server, so multi-cluster callers must use another mode
+// (enforced in main.go).
+func (a *Authenticator) callerClusters(token string) (*ClusterSet, error) {
+	ambient := a.ambient.First()
+	cfg := rest.CopyConfig(ambient.Config)
 	cfg.BearerToken = token
 	cfg.BearerTokenFile = ""
 	cfg.Username = ""
@@ -136,42 +137,16 @@ func (a *Authenticator) callerClient(token string) (client.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("building per-caller Kubernetes client: %w", err)
 	}
-	return c, nil
+	return &ClusterSet{clusters: []*Cluster{{Name: ambient.Name, Client: c, Config: cfg}}}, nil
 }
 
-// impersonatedClient clones the ambient rest.Config, clears the pod's
-// own credentials and installs an ImpersonationConfig for the identity
-// carried by the validated JWT. Only the GROUPS are impersonated (never
-// arbitrary users): every call then executes under the RBAC bound to the
-// impersonated group, and the chart's impersonation ClusterRole is
-// restricted by resourceNames to the single expected group — a
-// compromised MCP server cannot impersonate anyone else. The caller's
-// user identity is kept for the MCP's own audit log.
-func (a *Authenticator) impersonatedClient(identity *OIDCIdentity) (client.Client, error) {
-	cfg := rest.CopyConfig(a.ambientConfig)
-	cfg.BearerToken = ""
-	cfg.BearerTokenFile = ""
-	cfg.Username = ""
-	cfg.Password = ""
-	cfg.ExecProvider = nil
-	cfg.AuthProvider = nil
-	cfg.Impersonate = rest.ImpersonationConfig{
-		Groups: identity.Groups,
-	}
-
-	c, err := client.New(cfg, client.Options{Scheme: Scheme()})
-	if err != nil {
-		return nil, fmt.Errorf("building impersonated Kubernetes client: %w", err)
-	}
-	return c, nil
-}
-
-// tokenReview creates a TokenReview with the server's own credentials.
-// A forbidden error means the MCP ServiceAccount lacks
-// system:auth-delegator — an operator misconfiguration, not a caller
-// problem.
+// tokenReview creates a TokenReview with the server's own credentials on
+// the first (single) cluster. A forbidden error means the MCP
+// ServiceAccount lacks system:auth-delegator — an operator
+// misconfiguration, not a caller problem.
 func (a *Authenticator) tokenReview(ctx context.Context, token string) (*authenticationv1.TokenReview, error) {
-	cs, err := kubernetes.NewForConfig(a.ambientConfig)
+	ambient := a.ambient.First()
+	cs, err := kubernetes.NewForConfig(ambient.Config)
 	if err != nil {
 		return nil, fmt.Errorf("building authentication client: %w", err)
 	}
@@ -197,7 +172,7 @@ func (a *Authenticator) tokenReview(ctx context.Context, token string) (*authent
 // impersonates the token's identity (user + groups).
 func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (*AuthenticatedRequest, error) {
 	if a.mode == AuthNone {
-		return &AuthenticatedRequest{Identity: "anonymous", Client: a.ambient}, nil
+		return &AuthenticatedRequest{Identity: "anonymous", Clusters: a.ambient}, nil
 	}
 
 	token, ok := parseBearer(bearer)
@@ -213,11 +188,11 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (*Authe
 		if err != nil {
 			return nil, err
 		}
-		oidcClient, err := a.buildImpersonatedClient(identity)
+		clusters, err := a.buildImpersonatedClusters(identity)
 		if err != nil {
 			return nil, err
 		}
-		return &AuthenticatedRequest{Identity: identity.Username, Client: oidcClient}, nil
+		return &AuthenticatedRequest{Identity: identity.Username, Clusters: clusters}, nil
 	}
 
 	// Validate the token with the server's own credentials.
@@ -235,12 +210,12 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (*Authe
 
 	// Re-bind the ambient config to the caller's token and build the
 	// per-caller client.
-	callerClient, err := a.buildCallerClient(token)
+	clusters, err := a.buildCallerClient(token)
 	if err != nil {
 		return nil, err
 	}
 
-	return &AuthenticatedRequest{Identity: review.Status.User.Username, Client: callerClient}, nil
+	return &AuthenticatedRequest{Identity: review.Status.User.Username, Clusters: clusters}, nil
 }
 
 // parseBearer extracts the token from an "Authorization: Bearer <token>"

@@ -26,8 +26,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"k8s.io/client-go/rest"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // oidcTestIssuer spins up an issuer stub: an OIDC discovery document and a
@@ -301,14 +299,14 @@ func TestOIDCAuthenticateBuildsImpersonatedRequest(t *testing.T) {
 	token := signTestToken(t, key, claims)
 
 	var gotIdentity *OIDCIdentity
-	a := NewAuthenticator(AuthOIDC, nil, &rest.Config{}, &OIDCConfig{
+	a := NewAuthenticator(AuthOIDC, nil, &OIDCConfig{
 		IssuerURL:     iss.server.URL,
 		Audience:      "clamav-test",
 		RequiredGroup: "clamav-mcp-users",
 	})
-	a.buildImpersonatedClient = func(identity *OIDCIdentity) (client.Client, error) {
+	a.buildImpersonatedClusters = func(identity *OIDCIdentity) (*ClusterSet, error) {
 		gotIdentity = identity
-		return a.ambient, nil // stand-in client for the test
+		return &ClusterSet{clusters: []*Cluster{{Client: nil}}}, nil // stand-in set for the test
 	}
 
 	ar, err := a.Authenticate(context.Background(), "Bearer "+token)
@@ -324,7 +322,7 @@ func TestOIDCAuthenticateBuildsImpersonatedRequest(t *testing.T) {
 }
 
 func TestOIDCAuthenticateWithoutConfig(t *testing.T) {
-	a := NewAuthenticator(AuthOIDC, nil, &rest.Config{}, nil)
+	a := NewAuthenticator(AuthOIDC, nil, nil)
 	if _, err := a.Authenticate(context.Background(), "Bearer whatever"); err == nil {
 		t.Fatal("Authenticate() succeeded without OIDC configuration, want error")
 	}

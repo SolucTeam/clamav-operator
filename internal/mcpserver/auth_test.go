@@ -64,21 +64,25 @@ func TestParseBearer(t *testing.T) {
 
 func TestAuthenticate_NoneMode(t *testing.T) {
 	ambient := fake.NewClientBuilder().WithScheme(Scheme()).Build()
-	a := NewAuthenticator(AuthNone, ambient, &rest.Config{}, nil)
+	cs, err := NewClusterSet([]*Cluster{{Name: "main", Client: ambient, Config: &rest.Config{}}})
+	require.NoError(t, err)
+	a := NewAuthenticator(AuthNone, cs, nil)
 
 	ar, err := a.Authenticate(context.Background(), "")
 	require.NoError(t, err)
 	assert.Equal(t, "anonymous", ar.Identity)
-	// The ambient client is shared as-is.
-	assert.Equal(t, ambient, ar.Client)
+	// The ambient cluster set is shared as-is.
+	assert.Equal(t, cs, ar.Clusters)
 }
 
 func TestAuthenticate_TokenReview_Rejects(t *testing.T) {
 	ambient := fake.NewClientBuilder().WithScheme(Scheme()).Build()
-	a := NewAuthenticator(AuthTokenReview, ambient, &rest.Config{}, nil)
+	cs, err := NewClusterSet([]*Cluster{{Name: "main", Client: ambient, Config: &rest.Config{}}})
+	require.NoError(t, err)
+	a := NewAuthenticator(AuthTokenReview, cs, nil)
 
 	// No header -> rejected without hitting the reviewer.
-	_, err := a.Authenticate(context.Background(), "")
+	_, err = a.Authenticate(context.Background(), "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "missing or malformed")
 
@@ -102,7 +106,9 @@ func TestAuthenticate_TokenReview_Rejects(t *testing.T) {
 func TestAuthenticate_TokenReview_Success(t *testing.T) {
 	ambient := fake.NewClientBuilder().WithScheme(Scheme()).Build()
 	cfg := &rest.Config{Host: "https://api.example.com", BearerToken: "pod-token"}
-	a := NewAuthenticator(AuthTokenReview, ambient, cfg, nil)
+	cs, err := NewClusterSet([]*Cluster{{Name: "main", Client: ambient, Config: cfg}})
+	require.NoError(t, err)
+	a := NewAuthenticator(AuthTokenReview, cs, nil)
 
 	var receivedToken string
 	a.createTokenReview = func(ctx context.Context, token string) (*authenticationv1.TokenReview, error) {
@@ -119,11 +125,34 @@ func TestAuthenticate_TokenReview_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "user-token-xyz", receivedToken)
 	assert.Equal(t, "system:serviceaccount:security:alice", ar.Identity)
-	require.NotNil(t, ar.Client)
+	require.NotNil(t, ar.Clusters)
+	require.Len(t, ar.Clusters.All(), 1)
 
 	// The per-caller config must carry the caller's token, never the
 	// pod's, and must have credential files/providers cleared.
 	// (Indirect check: the client exists and the original config is not
 	// mutated.)
 	assert.Equal(t, "pod-token", cfg.BearerToken, "ambient config must not be mutated")
+}
+
+func TestClusterSet_Impersonate(t *testing.T) {
+	ambient1 := fake.NewClientBuilder().WithScheme(Scheme()).Build()
+	ambient2 := fake.NewClientBuilder().WithScheme(Scheme()).Build()
+	cs, err := NewClusterSet([]*Cluster{
+		{Name: "main", Client: ambient1, Config: &rest.Config{Host: "https://main.example.com", BearerToken: "pod-token"}},
+		{Name: "dmz", Client: ambient2, Config: &rest.Config{Host: "https://dmz.example.com", BearerToken: "pod-token"}},
+	})
+	require.NoError(t, err)
+
+	impersonated, err := cs.impersonate([]string{"clamav-mcp-users"})
+	require.NoError(t, err)
+	require.Len(t, impersonated.All(), 2)
+	assert.Equal(t, "main", impersonated.All()[0].Name)
+	assert.Equal(t, "dmz", impersonated.All()[1].Name)
+	assert.Equal(t, []string{"clamav-mcp-users"}, impersonated.All()[0].Config.Impersonate.Groups)
+	assert.Empty(t, impersonated.All()[0].Config.BearerToken)
+
+	// Ambient untouched.
+	assert.Equal(t, "pod-token", cs.All()[0].Config.BearerToken)
+	assert.Nil(t, cs.All()[0].Config.Impersonate.Groups)
 }

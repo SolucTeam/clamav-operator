@@ -24,8 +24,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"k8s.io/client-go/rest"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -43,15 +41,15 @@ type mcpServerContextKey struct{}
 //   - /readyz   readiness probe
 //
 // Authentication is enforced before the MCP handler sees the request: on
-// success a per-caller Kubernetes client is built and a dedicated MCP
-// server instance (with the caller's identity for audit) is attached to
-// the request context. Tokens are never logged or persisted.
-func RunHTTP(ctx context.Context, addr string, mode AuthMode, ambient client.Client, ambientConfig *rest.Config, fixedNamespace string, oidcCfg *OIDCConfig) error {
+// success a per-caller cluster set is built and a dedicated MCP server
+// instance (with the caller's identity for audit) is attached to the
+// request context. Tokens are never logged or persisted.
+func RunHTTP(ctx context.Context, addr string, mode AuthMode, ambient *ClusterSet, fixedNamespace string, oidcCfg *OIDCConfig) error {
 	log := logf.Log.WithName("mcp")
 	log.Info("starting MCP server", "version", version, "transport", "http",
-		"addr", addr, "auth", mode, "namespace", fixedNamespace)
+		"addr", addr, "auth", mode, "namespace", fixedNamespace, "clusters", ambient.Names())
 
-	auth := NewAuthenticator(mode, ambient, ambientConfig, oidcCfg)
+	auth := NewAuthenticator(mode, ambient, oidcCfg)
 
 	// getServer retrieves the per-request MCP server built by the auth
 	// middleware; unauthenticated requests never reach it (the middleware
@@ -109,7 +107,7 @@ func authMiddleware(auth *Authenticator, fixedNamespace string, next http.Handle
 			return
 		}
 
-		srv := newMCPServer(ar.Client, ar.Identity, fixedNamespace)
+		srv := newMCPServer(ar.Clusters, ar.Identity, fixedNamespace)
 		ctx := WithIdentity(req.Context(), ar.Identity)
 		ctx = context.WithValue(ctx, mcpServerContextKey{}, srv)
 		next.ServeHTTP(w, req.WithContext(ctx))

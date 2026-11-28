@@ -29,7 +29,6 @@ import (
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	"k8s.io/client-go/rest"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -40,7 +39,9 @@ import (
 func newHTTPTestServer(t *testing.T, mode AuthMode, identity string) *httptest.Server {
 	t.Helper()
 	ambient := fake.NewClientBuilder().WithScheme(Scheme()).Build()
-	auth := NewAuthenticator(mode, ambient, &rest.Config{Host: "https://api.example.com"}, nil)
+	cs, err := NewClusterSet([]*Cluster{{Name: "main", Client: ambient, Config: &rest.Config{Host: "https://api.example.com"}}})
+	require.NoError(t, err)
+	auth := NewAuthenticator(mode, cs, nil)
 
 	if mode == AuthTokenReview {
 		auth.createTokenReview = func(ctx context.Context, token string) (*authenticationv1.TokenReview, error) {
@@ -146,7 +147,9 @@ func TestHTTP_MCP_ToolCallEndToEnd(t *testing.T) {
 		testNodeScan("scan-a", "node-a", "Completed", 100, 0),
 	).Build()
 
-	auth := NewAuthenticator(AuthTokenReview, ambient, &rest.Config{}, nil)
+	cs, err := NewClusterSet([]*Cluster{{Name: "main", Client: ambient, Config: &rest.Config{}}})
+	require.NoError(t, err)
+	auth := NewAuthenticator(AuthTokenReview, cs, nil)
 	auth.createTokenReview = func(ctx context.Context, token string) (*authenticationv1.TokenReview, error) {
 		return &authenticationv1.TokenReview{
 			Status: authenticationv1.TokenReviewStatus{
@@ -155,8 +158,8 @@ func TestHTTP_MCP_ToolCallEndToEnd(t *testing.T) {
 			},
 		}, nil
 	}
-	auth.buildCallerClient = func(token string) (client.Client, error) {
-		return ambient, nil
+	auth.buildCallerClient = func(token string) (*ClusterSet, error) {
+		return cs, nil
 	}
 
 	handler := mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {

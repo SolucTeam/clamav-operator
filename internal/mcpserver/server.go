@@ -36,9 +36,9 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -51,9 +51,12 @@ func SetVersion(v string) { version = v }
 
 // Server carries the per-instance state of one MCP server. In HTTP mode,
 // one Server is built per authenticated request so that every call runs
-// against a Kubernetes client bound to the caller's identity.
+// against Kubernetes clients bound to the caller's identity.
 type Server struct {
-	client client.Client
+	// clusters is the set of Kubernetes clusters the tools operate on.
+	// A one-cluster set is single-cluster mode; results are then never
+	// tagged with a cluster name.
+	clusters *ClusterSet
 
 	// fixedNamespace restricts every tool to a single namespace when set
 	// (via the --namespace flag). Empty means all namespaces the caller's
@@ -66,10 +69,10 @@ type Server struct {
 	identity string
 }
 
-// newMCPServer builds an MCP server instance bound to the given Kubernetes
-// client, with the six read-only tools registered.
-func newMCPServer(c client.Client, identity string, fixedNamespace string) *mcp.Server {
-	s := &Server{client: c, identity: identity, fixedNamespace: fixedNamespace}
+// newMCPServer builds an MCP server instance bound to the given cluster
+// set, with the six read-only tools registered.
+func newMCPServer(cs *ClusterSet, identity string, fixedNamespace string) *mcp.Server {
+	s := &Server{clusters: cs, identity: identity, fixedNamespace: fixedNamespace}
 
 	impl := &mcp.Implementation{Name: "clamav-operator", Version: version}
 	mcpServer := mcp.NewServer(impl, nil)
@@ -108,12 +111,14 @@ func newMCPServer(c client.Client, identity string, fixedNamespace string) *mcp.
 }
 
 // Run serves the MCP server over the stdio transport until the context is
-// canceled, using the ambient Kubernetes credentials.
-func Run(ctx context.Context, c client.Client, fixedNamespace string) error {
+// canceled, using the given cluster set (ambient credentials when built
+// with NewAmbientClusterSet).
+func Run(ctx context.Context, cs *ClusterSet, fixedNamespace string) error {
 	logf := log.Log.WithName("mcp")
-	logf.Info("starting MCP server", "version", version, "transport", "stdio", "namespace", fixedNamespace)
+	logf.Info("starting MCP server", "version", version, "transport", "stdio",
+		"namespace", fixedNamespace, "clusters", cs.Names())
 
-	if err := newMCPServer(c, identityStdio, fixedNamespace).Run(ctx, &mcp.StdioTransport{}); err != nil {
+	if err := newMCPServer(cs, identityStdio, fixedNamespace).Run(ctx, &mcp.StdioTransport{}); err != nil {
 		return fmt.Errorf("MCP server stopped: %w", err)
 	}
 	return nil
@@ -131,4 +136,40 @@ func (s *Server) resolveNamespace(requested string) string {
 		return s.fixedNamespace
 	}
 	return requested
+}
+
+// oneCluster resolves the single cluster a point-lookup tool (get_scan)
+// targets. In multi-cluster mode the cluster parameter is mandatory: a
+// resource name alone is ambiguous across clusters.
+func (s *Server) oneCluster(requested string) (*Cluster, error) {
+	if s.clusters.Single() {
+		c := s.clusters.First()
+		if requested != "" && requested != c.Name {
+			return nil, fmt.Errorf("unknown cluster %q (this server exposes a single cluster)", requested)
+		}
+		return c, nil
+	}
+	if requested == "" {
+		return nil, fmt.Errorf("cluster is required (available: %s)", strings.Join(s.clusters.Names(), ", "))
+	}
+	c, ok := s.clusters.Get(requested)
+	if !ok {
+		return nil, fmt.Errorf("unknown cluster %q (available: %s)", requested, strings.Join(s.clusters.Names(), ", "))
+	}
+	return c, nil
+}
+
+// clustersFor resolves the clusters a listing tool targets: the requested
+// cluster, or every cluster when the parameter is empty (multi-cluster
+// aggregation). In single-cluster mode a non-empty unknown name is an
+// error.
+func (s *Server) clustersFor(requested string) ([]*Cluster, error) {
+	if requested == "" {
+		return s.clusters.All(), nil
+	}
+	c, err := s.oneCluster(requested)
+	if err != nil {
+		return nil, err
+	}
+	return []*Cluster{c}, nil
 }
