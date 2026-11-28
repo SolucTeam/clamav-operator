@@ -45,6 +45,34 @@ spec:
         {{- if .Values.mcpServer.namespace }}
         - --namespace={{ .Values.mcpServer.namespace }}
         {{- end }}
+        {{- if eq .Values.mcpServer.auth "oidc" }}
+        - --oidc-issuer-url={{ required "mcpServer.oidc.issuerUrl is required when auth=oidc" .Values.mcpServer.oidc.issuerUrl }}
+        - --oidc-audience={{ required "mcpServer.oidc.audience is required when auth=oidc" .Values.mcpServer.oidc.audience }}
+        {{- with .Values.mcpServer.oidc.jwksUrl }}
+        - --oidc-jwks-url={{ . }}
+        {{- end }}
+        {{- with .Values.mcpServer.oidc.groupsClaim }}
+        - --oidc-groups-claim={{ . }}
+        {{- end }}
+        {{- with .Values.mcpServer.oidc.usernameClaim }}
+        - --oidc-username-claim={{ . }}
+        {{- end }}
+        {{- with .Values.mcpServer.oidc.requiredGroup }}
+        - --oidc-required-group={{ . }}
+        {{- end }}
+        {{- with .Values.mcpServer.oidc.introspectionUrl }}
+        - --oidc-introspection-url={{ . }}
+        {{- end }}
+        {{- with .Values.mcpServer.oidc.clientId }}
+        - --oidc-client-id={{ . }}
+        {{- end }}
+        {{- with .Values.mcpServer.oidc.clientSecret }}
+        - --oidc-client-secret={{ . }}
+        {{- end }}
+        {{- if .Values.mcpServer.oidc.caSecret }}
+        - --oidc-ca-file=/etc/mcp-oidc-ca/{{ .Values.mcpServer.oidc.caKey }}
+        {{- end }}
+        {{- end }}
         ports:
         - name: http
           containerPort: {{ regexFind "[0-9]+$" (.Values.mcpServer.httpAddr | default ":8080") }}
@@ -64,6 +92,18 @@ spec:
           {{- toYaml .Values.mcpServer.securityContext | nindent 10 }}
         resources:
           {{- toYaml .Values.mcpServer.resources | nindent 10 }}
+        {{- if and (eq .Values.mcpServer.auth "oidc") .Values.mcpServer.oidc.caSecret }}
+        volumeMounts:
+        - name: oidc-ca
+          mountPath: /etc/mcp-oidc-ca
+          readOnly: true
+        {{- end }}
+      {{- if and (eq .Values.mcpServer.auth "oidc") .Values.mcpServer.oidc.caSecret }}
+      volumes:
+      - name: oidc-ca
+        secret:
+          secretName: {{ .Values.mcpServer.oidc.caSecret }}
+      {{- end }}
       {{- with .Values.mcpServer.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

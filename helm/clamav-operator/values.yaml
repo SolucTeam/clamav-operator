@@ -1048,12 +1048,56 @@ mcpServer:
   httpAddr: ":8080"
 
   # Caller authentication:
-  #   tokenreview — Bearer token validated via TokenReview (recommended).
-  #     Requires system:auth-delegator on the MCP ServiceAccount (created
+  #   tokenreview — Bearer token validated via TokenReview (recommended
+  #     when the tokens ARE Kubernetes tokens). Requires
+  #     system:auth-delegator on the MCP ServiceAccount (created
   #     automatically below when mcpServer.rbac.create is true).
+  #   oidc        — Bearer JWT validated against any standards-compliant
+  #     OAuth2/OIDC authorization server (Keycloak, Dex, Auth0, or a
+  #     self-hosted token issuer). The token identity is impersonated
+  #     through its groups, so the caller is bound by the group's RBAC.
+  #     Requires the mcpServer.oidc block below.
   #   none       — no caller authentication: requests run with the pod's
   #     ServiceAccount credentials. Only for local dev behind a port-forward.
   auth: tokenreview
+
+  # OIDC options (auth: oidc). The MCP server fetches the issuer's JWKS
+  # to verify token signatures, checks issuer/audience/expiry, and
+  # impersonates the token's groups. All flags are optional except
+  # issuerUrl and audience.
+  oidc:
+    # Issuer whose tokens are accepted (must match the token "iss").
+    issuerUrl: ""
+    # Expected token audience — scope tokens per environment so one
+    # issuer can serve several MCP deployments that reject each other's
+    # tokens.
+    audience: ""
+    # Optional JSON Web Key Set URL (defaults to OIDC discovery on the
+    # issuer URL).
+    jwksUrl: ""
+    # JWT claim carrying the caller's groups.
+    groupsClaim: groups
+    # JWT claim used as the caller identity in the MCP audit log
+    # (falls back to "sub").
+    usernameClaim: preferred_username
+    # Group the token must carry; the reader RoleBinding below binds
+    # this group. Empty disables the check.
+    requiredGroup: ""
+    # Optional RFC 7662 introspection endpoint for revocation checks.
+    # Empty disables them (revocation relies on token expiry). Results
+    # are cached ~1 minute; an unreachable issuer fails open so
+    # already-issued tokens keep working.
+    introspectionUrl: ""
+    clientId: ""
+    clientSecret: ""
+    # Optional CA bundle (PEM) verifying the issuer's TLS certificate
+    # when it is signed by a private CA. Mounted from a Secret in the
+    # release namespace.
+    caSecret: ""
+    caKey: ca.crt
+    # Extra egress CIDRs the MCP pod needs to reach the issuer (JWKS +
+    # introspection) when the NetworkPolicy is enabled.
+    egressCIDRs: []
 
   # Restrict every tool to a single namespace. Empty = all namespaces the
   # caller's RBAC allows.

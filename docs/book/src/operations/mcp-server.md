@@ -53,6 +53,49 @@ This creates a dedicated Deployment + Service, a read-only `Role` on the four CR
 `system:auth-delegator` ClusterRoleBinding (needed for TokenReview), and an optional
 Ingress with cert-manager TLS.
 
+### Alternative: `auth: oidc` (external authorization server)
+
+When your tokens are **not** Kubernetes tokens but JWTs from an OAuth2/OIDC
+authorization server (Keycloak, Dex, Auth0, or a self-hosted token issuer), use
+`auth: oidc`. The MCP server validates the JWT itself — signature via the
+issuer's JWKS, `iss`, `aud`, `exp`, optional revocation introspection — and
+then impersonates the token's **groups**, so callers are bound by the group's
+RBAC. This allows *one token per environment, valid on every cluster of that
+environment* (each cluster's MCP server accepts its own audience).
+
+```yaml
+# values-mcp.yaml
+mcpServer:
+  enabled: true
+  ingress:
+    enabled: true
+    host: mcp.clamav.example.com
+  auth: oidc
+  oidc:
+    issuerUrl: https://issuer.example.com   # must match the token "iss"
+    audience: clamav-prod                   # scope tokens per environment
+    requiredGroup: clamav-mcp-users         # group the token must carry
+    # introspectionUrl: https://issuer.example.com/introspect  # optional revocation checks
+    # caSecret: issuer-ca                   # Secret with the issuer CA (private CA)
+    # egressCIDRs: ["10.36.0.0/16"]         # issuer reachability (NetworkPolicy)
+```
+
+With `auth: oidc`, the chart additionally creates:
+
+- an impersonation `ClusterRole` for the MCP ServiceAccount, **restricted by
+  `resourceNames` to the single expected group** — a compromised MCP server
+  cannot impersonate any other user or group;
+- the reader `Role` bound to that **group** (not the ServiceAccount), so every
+  caller runs under the same read-only permissions.
+
+Token requirements: signed by the issuer (`RS256`/`ES256`/...), `iss` =
+`issuerUrl`, `aud` = `audience`, not expired, and carrying `requiredGroup` in
+the groups claim (`oidc.groupsClaim`, default `groups`).
+
+> Token revocation: without `introspectionUrl`, revocation relies on token
+> expiry. With it, results are cached ~1 minute and an unreachable issuer
+> fails **open** — already-issued tokens keep working when the issuer is down.
+
 ## Onboard a user (admin)
 
 Each user gets a dedicated ServiceAccount bound to a read-only role:
@@ -150,8 +193,17 @@ token. A single instance only serves the cluster it runs in.
 |---|---|---|
 | `--transport` | `http` (deployment) or `stdio` (development) | both |
 | `--http-addr` | HTTP listen address (default `:8080`) | http |
-| `--auth` | `tokenreview` (default) or `none` | http |
+| `--auth` | `tokenreview` (default), `oidc` or `none` | http |
 | `--namespace` | Restrict every tool to this namespace (default: all readable namespaces) | both |
+| `--oidc-issuer-url` | OIDC issuer whose tokens are accepted (required in `oidc`) | http |
+| `--oidc-audience` | Expected token audience (required in `oidc`) | http |
+| `--oidc-jwks-url` | JWKS URL override (default: OIDC discovery) | http |
+| `--oidc-groups-claim` | Claim carrying the caller's groups (default `groups`) | http |
+| `--oidc-username-claim` | Claim used as the audit identity (default `preferred_username`) | http |
+| `--oidc-required-group` | Group the token must carry (empty disables the check) | http |
+| `--oidc-introspection-url` | RFC 7662 introspection endpoint for revocation checks (optional) | http |
+| `--oidc-client-id` / `--oidc-client-secret` | Introspection credentials (optional) | http |
+| `--oidc-ca-file` | PEM CA bundle verifying the issuer TLS certificate (optional) | http |
 | `--kubeconfig` | Path to a kubeconfig file (auto-registered by controller-runtime; defaults to `$KUBECONFIG`, in-cluster, then `~/.kube/config`) | both |
 | `--version` | Print version and exit | both |
 

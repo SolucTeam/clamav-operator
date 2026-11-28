@@ -42,15 +42,25 @@ const (
 	// ambient credentials (the pod's ServiceAccount in-cluster). Intended
 	// for local development behind a port-forward.
 	AuthNone AuthMode = "none"
+
+	// AuthOIDC validates the caller's Bearer token as an OAuth2/OIDC JWT
+	// (signature via the issuer's JWKS, issuer, audience, expiry,
+	// optional revocation introspection), then executes every Kubernetes
+	// call by impersonating the identity carried by the token. The token
+	// never needs to be known to the local API server: any
+	// standards-compliant authorization server works. The MCP server's
+	// own ServiceAccount must hold the "impersonate" permission,
+	// restricted to the expected group via resourceNames.
+	AuthOIDC AuthMode = "oidc"
 )
 
 // ParseAuthMode validates a raw --auth flag value.
 func ParseAuthMode(s string) (AuthMode, error) {
 	switch AuthMode(s) {
-	case AuthTokenReview, AuthNone:
+	case AuthTokenReview, AuthNone, AuthOIDC:
 		return AuthMode(s), nil
 	default:
-		return "", fmt.Errorf("invalid --auth %q (expected \"tokenreview\" or \"none\")", s)
+		return "", fmt.Errorf("invalid --auth %q (expected \"tokenreview\", \"oidc\" or \"none\")", s)
 	}
 }
 
@@ -88,13 +98,25 @@ type Authenticator struct {
 	// buildCallerClient binds the ambient config to the caller's token.
 	// A field so tests can inject a fake client.
 	buildCallerClient func(token string) (client.Client, error)
+
+	// oidc validates JWTs in AuthOIDC mode; nil in the other modes.
+	oidc *oidcValidator
+
+	// buildImpersonatedClient builds a client impersonating an OIDC
+	// identity. A field so tests can inject a fake client.
+	buildImpersonatedClient func(identity *OIDCIdentity) (client.Client, error)
 }
 
 // NewAuthenticator builds an Authenticator from the ambient configuration.
-func NewAuthenticator(mode AuthMode, ambient client.Client, ambientConfig *rest.Config) *Authenticator {
+// oidcCfg is required in AuthOIDC mode and ignored otherwise.
+func NewAuthenticator(mode AuthMode, ambient client.Client, ambientConfig *rest.Config, oidcCfg *OIDCConfig) *Authenticator {
 	a := &Authenticator{mode: mode, ambient: ambient, ambientConfig: ambientConfig}
 	a.createTokenReview = a.tokenReview
 	a.buildCallerClient = a.callerClient
+	a.buildImpersonatedClient = a.impersonatedClient
+	if oidcCfg != nil {
+		a.oidc = newOIDCValidator(*oidcCfg)
+	}
 	return a
 }
 
@@ -113,6 +135,33 @@ func (a *Authenticator) callerClient(token string) (client.Client, error) {
 	c, err := client.New(cfg, client.Options{Scheme: Scheme()})
 	if err != nil {
 		return nil, fmt.Errorf("building per-caller Kubernetes client: %w", err)
+	}
+	return c, nil
+}
+
+// impersonatedClient clones the ambient rest.Config, clears the pod's
+// own credentials and installs an ImpersonationConfig for the identity
+// carried by the validated JWT. Only the GROUPS are impersonated (never
+// arbitrary users): every call then executes under the RBAC bound to the
+// impersonated group, and the chart's impersonation ClusterRole is
+// restricted by resourceNames to the single expected group — a
+// compromised MCP server cannot impersonate anyone else. The caller's
+// user identity is kept for the MCP's own audit log.
+func (a *Authenticator) impersonatedClient(identity *OIDCIdentity) (client.Client, error) {
+	cfg := rest.CopyConfig(a.ambientConfig)
+	cfg.BearerToken = ""
+	cfg.BearerTokenFile = ""
+	cfg.Username = ""
+	cfg.Password = ""
+	cfg.ExecProvider = nil
+	cfg.AuthProvider = nil
+	cfg.Impersonate = rest.ImpersonationConfig{
+		Groups: identity.Groups,
+	}
+
+	c, err := client.New(cfg, client.Options{Scheme: Scheme()})
+	if err != nil {
+		return nil, fmt.Errorf("building impersonated Kubernetes client: %w", err)
 	}
 	return c, nil
 }
@@ -142,6 +191,10 @@ func (a *Authenticator) tokenReview(ctx context.Context, token string) (*authent
 // and audience constraints are enforced by the API server), and the
 // returned client is bound to that exact token so Kubernetes RBAC applies
 // per user. Tokens are never logged or stored.
+//
+// In AuthOIDC mode, the Bearer token is validated as an OIDC JWT against
+// the configured issuer (see OIDCConfig) and the returned client
+// impersonates the token's identity (user + groups).
 func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (*AuthenticatedRequest, error) {
 	if a.mode == AuthNone {
 		return &AuthenticatedRequest{Identity: "anonymous", Client: a.ambient}, nil
@@ -150,6 +203,21 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (*Authe
 	token, ok := parseBearer(bearer)
 	if !ok {
 		return nil, fmt.Errorf("missing or malformed Authorization header (expected \"Bearer <token>\")")
+	}
+
+	if a.mode == AuthOIDC {
+		if a.oidc == nil {
+			return nil, fmt.Errorf("oidc authentication is not configured (missing --oidc-issuer-url)")
+		}
+		identity, err := a.oidc.validate(ctx, token)
+		if err != nil {
+			return nil, err
+		}
+		oidcClient, err := a.buildImpersonatedClient(identity)
+		if err != nil {
+			return nil, err
+		}
+		return &AuthenticatedRequest{Identity: identity.Username, Client: oidcClient}, nil
 	}
 
 	// Validate the token with the server's own credentials.

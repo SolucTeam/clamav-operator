@@ -33,11 +33,11 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ include "clamav-operator.fullname" . }}-mcp-reader
+{{- if eq .Values.mcpServer.auth "tokenreview" }}
 subjects:
 - kind: ServiceAccount
   name: {{ include "clamav-operator.mcpServiceAccountName" . }}
   namespace: {{ .Release.Namespace }}
-{{- if eq .Values.mcpServer.auth "tokenreview" }}
 ---
 {{- /* TokenReview delegation: lets the MCP server validate callers'
 tokens. ClusterRoleBinding required — system:auth-delegator is
@@ -53,6 +53,55 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: system:auth-delegator
+subjects:
+- kind: ServiceAccount
+  name: {{ include "clamav-operator.mcpServiceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+{{- else if eq .Values.mcpServer.auth "oidc" }}
+subjects:
+# The MCP server impersonates the token's GROUPS: the read-only Role is
+# bound to the OIDC group carried by accepted tokens, not to the MCP
+# ServiceAccount.
+- kind: Group
+  name: {{ required "mcpServer.oidc.requiredGroup is required when auth=oidc" .Values.mcpServer.oidc.requiredGroup }}
+  apiGroup: rbac.authorization.k8s.io
+---
+{{- /* Impersonation permission for the MCP ServiceAccount, restricted
+by resourceNames to the single expected OIDC group: a compromised MCP
+server cannot impersonate any other user or group. */ -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "clamav-operator.fullname" . }}-mcp-impersonator
+  labels:
+    {{- include "clamav-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp-server
+rules:
+- apiGroups:
+  - authentication.k8s.io
+  resources:
+  - groups
+  verbs:
+  - impersonate
+  resourceNames:
+  - {{ required "mcpServer.oidc.requiredGroup is required when auth=oidc" .Values.mcpServer.oidc.requiredGroup }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "clamav-operator.fullname" . }}-mcp-impersonator
+  labels:
+    {{- include "clamav-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp-server
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "clamav-operator.fullname" . }}-mcp-impersonator
+subjects:
+- kind: ServiceAccount
+  name: {{ include "clamav-operator.mcpServiceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+{{- else }}
 subjects:
 - kind: ServiceAccount
   name: {{ include "clamav-operator.mcpServiceAccountName" . }}

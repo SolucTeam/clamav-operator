@@ -46,12 +46,12 @@ type mcpServerContextKey struct{}
 // success a per-caller Kubernetes client is built and a dedicated MCP
 // server instance (with the caller's identity for audit) is attached to
 // the request context. Tokens are never logged or persisted.
-func RunHTTP(ctx context.Context, addr string, mode AuthMode, ambient client.Client, ambientConfig *rest.Config, fixedNamespace string) error {
+func RunHTTP(ctx context.Context, addr string, mode AuthMode, ambient client.Client, ambientConfig *rest.Config, fixedNamespace string, oidcCfg *OIDCConfig) error {
 	log := logf.Log.WithName("mcp")
 	log.Info("starting MCP server", "version", version, "transport", "http",
 		"addr", addr, "auth", mode, "namespace", fixedNamespace)
 
-	auth := NewAuthenticator(mode, ambient, ambientConfig)
+	auth := NewAuthenticator(mode, ambient, ambientConfig, oidcCfg)
 
 	// getServer retrieves the per-request MCP server built by the auth
 	// middleware; unauthenticated requests never reach it (the middleware

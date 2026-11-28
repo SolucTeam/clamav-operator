@@ -40,6 +40,18 @@ spec:
     ports:
     - protocol: TCP
       port: 443
+  {{- if and (eq .Values.mcpServer.auth "oidc") .Values.mcpServer.oidc.egressCIDRs }}
+  # OIDC issuer (JWKS + introspection): CIDRs the tokens' issuer is
+  # reachable at, per environment.
+  - to:
+    {{- range .Values.mcpServer.oidc.egressCIDRs }}
+    - ipBlock:
+        cidr: {{ . }}
+    {{- end }}
+    ports:
+    - protocol: TCP
+      port: 443
+  {{- end }}
   # DNS for service discovery.
   - to:
     - namespaceSelector:

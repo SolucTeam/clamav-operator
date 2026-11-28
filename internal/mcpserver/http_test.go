@@ -40,7 +40,7 @@ import (
 func newHTTPTestServer(t *testing.T, mode AuthMode, identity string) *httptest.Server {
 	t.Helper()
 	ambient := fake.NewClientBuilder().WithScheme(Scheme()).Build()
-	auth := NewAuthenticator(mode, ambient, &rest.Config{Host: "https://api.example.com"})
+	auth := NewAuthenticator(mode, ambient, &rest.Config{Host: "https://api.example.com"}, nil)
 
 	if mode == AuthTokenReview {
 		auth.createTokenReview = func(ctx context.Context, token string) (*authenticationv1.TokenReview, error) {
@@ -146,7 +146,7 @@ func TestHTTP_MCP_ToolCallEndToEnd(t *testing.T) {
 		testNodeScan("scan-a", "node-a", "Completed", 100, 0),
 	).Build()
 
-	auth := NewAuthenticator(AuthTokenReview, ambient, &rest.Config{})
+	auth := NewAuthenticator(AuthTokenReview, ambient, &rest.Config{}, nil)
 	auth.createTokenReview = func(ctx context.Context, token string) (*authenticationv1.TokenReview, error) {
 		return &authenticationv1.TokenReview{
 			Status: authenticationv1.TokenReviewStatus{

@@ -64,7 +64,7 @@ func TestParseBearer(t *testing.T) {
 
 func TestAuthenticate_NoneMode(t *testing.T) {
 	ambient := fake.NewClientBuilder().WithScheme(Scheme()).Build()
-	a := NewAuthenticator(AuthNone, ambient, &rest.Config{})
+	a := NewAuthenticator(AuthNone, ambient, &rest.Config{}, nil)
 
 	ar, err := a.Authenticate(context.Background(), "")
 	require.NoError(t, err)
@@ -75,7 +75,7 @@ func TestAuthenticate_NoneMode(t *testing.T) {
 
 func TestAuthenticate_TokenReview_Rejects(t *testing.T) {
 	ambient := fake.NewClientBuilder().WithScheme(Scheme()).Build()
-	a := NewAuthenticator(AuthTokenReview, ambient, &rest.Config{})
+	a := NewAuthenticator(AuthTokenReview, ambient, &rest.Config{}, nil)
 
 	// No header -> rejected without hitting the reviewer.
 	_, err := a.Authenticate(context.Background(), "")
@@ -102,7 +102,7 @@ func TestAuthenticate_TokenReview_Rejects(t *testing.T) {
 func TestAuthenticate_TokenReview_Success(t *testing.T) {
 	ambient := fake.NewClientBuilder().WithScheme(Scheme()).Build()
 	cfg := &rest.Config{Host: "https://api.example.com", BearerToken: "pod-token"}
-	a := NewAuthenticator(AuthTokenReview, ambient, cfg)
+	a := NewAuthenticator(AuthTokenReview, ambient, cfg, nil)
 
 	var receivedToken string
 	a.createTokenReview = func(ctx context.Context, token string) (*authenticationv1.TokenReview, error) {
