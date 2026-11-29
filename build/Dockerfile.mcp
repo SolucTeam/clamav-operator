@@ -1,7 +1,7 @@
 # Build the clamav-operator-mcp binary (read-only MCP server)
 # --platform=$BUILDPLATFORM : the build runs natively on the host (no QEMU overhead)
 # Cross-compilation is handled via GOARCH=$TARGETARCH, natively by the Go toolchain
-FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 # VERSION is stamped into the MCP server identity and logs.
