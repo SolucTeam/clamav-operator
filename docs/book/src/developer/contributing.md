@@ -14,8 +14,12 @@
 # Operator binary
 make build
 
+# MCP server binary (read-only MCP server, separate binary)
+make build-mcp
+
 # Docker images
 make docker-build                   # operator image
+make docker-build-mcp               # MCP server image
 make docker-build-scanner           # scanner image (with signature download)
 make docker-build-scanner-airgap    # scanner image (DOWNLOAD_SIGS=false)
 ```
