@@ -45,6 +45,31 @@ helm install clamav-operator oci://ghcr.io/solucteam/charts/clamav-operator \
   --wait
 ```
 
+## Optional: MCP Server
+
+The chart can deploy a read-only [MCP server](../operations/mcp-server.md) as a separate
+component (opt-in):
+
+```yaml
+mcpServer:
+  enabled: true
+  ingress:
+    enabled: true
+    host: mcp.clamav.example.com
+  # auth: tokenreview   # default — Kubernetes tokens, per-user RBAC
+  # auth: oidc          # JWTs from an external authorization server
+  # oidc:
+  #   issuerUrl: https://issuer.example.com
+  #   audience: clamav-prod
+  #   requiredGroup: clamav-mcp-users
+  # clusterKubeconfigs: # multi-cluster: one kubeconfig Secret per cluster
+  # - name: prod-a
+  #   secretName: kubeconfig-prod-a
+```
+
+See the [MCP Server guide](../operations/mcp-server.md) for all options (OIDC,
+multi-cluster aggregation, network policies).
+
 ## Upgrade
 
 ```bash

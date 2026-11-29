@@ -11,7 +11,7 @@ rest of the operator.
 
 | Transport | Use case | Authentication |
 |---|---|---|
-| `http` — **standard mode** | Shared team service deployed in-cluster; how every user connects from their workstation | Bearer token validated via the Kubernetes **TokenReview** API, per-user RBAC |
+| `http` — **standard mode** | Shared team service deployed in-cluster; how every user connects from their workstation | `tokenreview` (default): Kubernetes Bearer token, per-user RBAC — or `oidc`: JWT from an external authorization server, group impersonation |
 | `stdio` | Development only: run the binary locally against your kubeconfig | Ambient kubeconfig |
 
 In both modes the server is **strictly read-only** (Kubernetes `get`/`list` only) and

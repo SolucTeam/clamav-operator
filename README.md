@@ -26,7 +26,7 @@ Please see our [documentation site](https://solucteam.github.io/clamav-operator)
 
 A read-only [MCP server](docs/book/src/operations/mcp-server.md) lets AI agents (Claude Code, Claude Desktop, OpenCode, ...) inspect scans, infections, schedules and policies through the Model Context Protocol.
 
-Deployed **in-cluster as a shared team service** (HTTP + TokenReview, per-user RBAC, audit logging):
+Deployed **in-cluster as a shared team service** (HTTP, audit logging):
 
 ```yaml
 mcpServer:
@@ -36,7 +36,14 @@ mcpServer:
     host: mcp.clamav.example.com
 ```
 
-Users connect their MCP client to `https://mcp.clamav.example.com/mcp` with a Kubernetes token — no local build, no agent kubeconfig needed.
+Two authentication modes:
+
+- **`tokenreview`** (default) — callers present a Kubernetes Bearer token, validated via the TokenReview API; every request runs with the caller's own RBAC.
+- **`oidc`** — callers present a JWT from any OAuth2/OIDC authorization server (Keycloak, Dex, Auth0, or a self-hosted token issuer); the token's **groups** are impersonated. This allows one token per environment, valid across several clusters.
+
+Multi-cluster: pass one kubeconfig per target cluster (`mcpServer.clusterKubeconfigs`) and the tools aggregate results across all of them, each entry tagged with its `cluster` name.
+
+Users connect their MCP client to `https://mcp.clamav.example.com/mcp` with a token — no local build, no agent kubeconfig needed.
 
 ## ✨ Features
 

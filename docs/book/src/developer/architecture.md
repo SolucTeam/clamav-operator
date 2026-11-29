@@ -8,10 +8,13 @@ clamav-operator/
 │   ├── v1alpha1/          # CRD types + validation + conversion hub
 │   └── v1beta1/           # Storage version types
 ├── build/
-│   └── Dockerfile         # Operator image
+│   ├── Dockerfile         # Operator image
+│   └── Dockerfile.mcp     # MCP server image
 ├── cmd/
-│   └── manager/
-│       └── main.go        # Entry point: registers controllers + webhooks
+│   ├── manager/
+│   │   └── main.go        # Entry point: registers controllers + webhooks
+│   └── mcp-server/
+│       └── main.go        # Entry point: read-only MCP server
 ├── helm/
 │   └── clamav-operator/   # Helm chart
 ├── internal/
@@ -22,6 +25,14 @@ clamav-operator/
 │   │   ├── common.go                   # Shared helpers (sanitizeLabelValue, jitter)
 │   │   ├── defaults.go                 # Resource profiles by priority
 │   │   └── metrics.go                  # Prometheus metric registration
+│   ├── mcpserver/
+│   │   ├── server.go      # Tool registration (six read-only tools)
+│   │   ├── http.go        # Streamable HTTP transport + auth middleware
+│   │   ├── auth.go        # tokenreview / oidc / none authentication
+│   │   ├── oidc.go        # JWT validation (JWKS, introspection)
+│   │   ├── clusters.go    # Multi-cluster support (per-cluster kubeconfigs)
+│   │   ├── tools_*.go     # Tools: scans, infections, schedules, policies
+│   │   └── audit.go       # Structured audit logging
 │   └── notification/
 │       └── notifier.go    # Slack · Email · Webhook · Teams
 ├── scanner/               # Node.js scanner container
@@ -75,3 +86,14 @@ Cron controller:
 **Configurable retry settings** — `NodeScanReconciler` exposes `ParseMaxRetries` and `ParseRetryBaseSeconds` fields so tests can use minimal values (1 retry, 1 s) without touching constants.
 
 **Fire-and-forget notifications** — notifications run in a goroutine with a separate context so a slow or unreachable endpoint never blocks the reconcile loop or causes requeues.
+
+## MCP Server
+
+The read-only MCP server (`cmd/mcp-server`) is a **separate binary** — it shares nothing with the operator process and can be deployed independently (`mcpServer.enabled` in the chart):
+
+- It only **reads** the four CRDs (`get`/`list`); it never writes and never talks to the scanner Jobs.
+- Six tools (`list_scans`, `get_scan`, `list_infections`, `get_cluster_status`, `list_schedules`, `list_policies`) return compact, LLM-friendly JSON summaries.
+- Multi-cluster: one instance can expose several clusters (per-cluster kubeconfigs, `ClusterSet`) and aggregate results, each entry tagged with its cluster name.
+- Every call is audit-logged with the authenticated identity, the input arguments, the outcome and the duration.
+
+See [MCP Server](../operations/mcp-server.md) for the deployment and authentication modes.
