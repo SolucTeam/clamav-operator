@@ -14,6 +14,22 @@ All notable changes to this project will be documented in this file.
 * build: multi-arch `clamav-operator-mcp` image (`build/Dockerfile.mcp`, distroless), `docker-build-mcp`/`docker-push-mcp` targets, dedicated GHCR CI job
 
 
+## [v0.11.0] - 2026-11-29
+
+## 🚀 Features
+
+* feat: read-only MCP server (stdio + HTTP/TokenReview + audit + Helm) (#97) (b1f9c02)
+
+## 🐛 Bug Fixes
+
+_No bug fixes_
+
+## 🔧 Other Changes
+
+* feat: read-only MCP server (stdio + HTTP/TokenReview + audit + Helm) (#97) (b1f9c02)
+* chore: update CHANGELOG for v0.10.0 (aac4d41)
+
+
 ## [v0.10.0] - 2026-11-09
 
 ## 🚀 Features
