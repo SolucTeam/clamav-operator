@@ -1145,6 +1145,8 @@ mcpServer:
 
   # NetworkPolicy: by default the MCP pod may only talk to the Kubernetes
   # API server (TokenReview + CRD reads). Ingress is handled separately.
+  # A companion CiliumNetworkPolicy (mcp-ciliumnetworkpolicy.yaml) adds the
+  # reserved-entity egress the k8s NetworkPolicy cannot express.
   networkPolicy:
     enabled: true
 

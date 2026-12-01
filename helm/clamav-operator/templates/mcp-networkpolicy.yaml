@@ -40,6 +40,8 @@ spec:
     ports:
     - protocol: TCP
       port: 443
+    - protocol: TCP
+      port: 6443
   {{- if and (eq .Values.mcpServer.auth "oidc") .Values.mcpServer.oidc.egressCIDRs }}
   # OIDC issuer (JWKS + introspection): CIDRs the tokens' issuer is
   # reachable at, per environment.
@@ -52,11 +54,18 @@ spec:
     - protocol: TCP
       port: 443
   {{- end }}
-  # DNS for service discovery.
+  # DNS for service discovery (kube-dns pods). NodeLocal DNSCache
+  # (hostNetwork, 169.254.20.10) is handled by the companion
+  # CiliumNetworkPolicy (mcp-ciliumnetworkpolicy.yaml): its IP maps to the
+  # reserved Cilium host identity, which a k8s ipBlock cannot match.
   - to:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: kube-system
+    {{- range .Values.mcpServer.networkPolicy.dnsCIDRs }}
+    - ipBlock:
+        cidr: {{ . }}
+    {{- end }}
     ports:
     - protocol: UDP
       port: 53

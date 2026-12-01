@@ -1,0 +1,50 @@
+{{- if and .Values.mcpServer.enabled .Values.mcpServer.networkPolicy.enabled }}
+# CiliumNetworkPolicy complementing the k8s NetworkPolicy
+# ({{ include "clamav-operator.fullname" . }}-mcp): the two are combined
+# additively by Cilium. This policy covers what a k8s NetworkPolicy cannot
+# express — Cilium reserved entities:
+#
+#   - kube-apiserver: the API server is a host process carrying the
+#     reserved identity kube-apiserver, reached through the ClusterIP
+#     service (10.96.0.1:443) whose DNAT rewrites the port to the backend
+#     6443 — a k8s NP ipBlock rule on tcp/443 therefore never matches
+#     (live-verified on tooling-prod). The entity carries no port filter,
+#     per the official Cilium documentation example.
+#
+#   - host (DNS only): with NodeLocal DNSCache the pod resolv.conf points
+#     to 169.254.20.10, a hostNetwork listener the DNS namespaceSelector
+#     in the k8s NetworkPolicy cannot capture, and whose node/dummy IP
+#     maps to the reserved host identity so an ipBlock does not match
+#     either (proven on tooling-prod: nslookup to 10.96.0.10 worked while
+#     169.254.20.10 timed out). The DNS rule below also feeds the FQDN
+#     egress rules (toFQDNs requires a matching DNS proxy rule).
+#
+# The kubeconfig server URLs of the remote clusters resolve to IPs inside
+# mcpServer.controlPlaneCIDR on tcp/6443 — allowed by the k8s NetworkPolicy
+# once that port is listed there.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "clamav-operator.fullname" . }}-mcp-egress-entities
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "clamav-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp-server
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "clamav-operator.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: mcp-server
+  egress:
+    - toEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              - matchPattern: "*"
+    - toEntities:
+        - kube-apiserver
+{{- end }}
