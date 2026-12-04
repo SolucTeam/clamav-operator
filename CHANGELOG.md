@@ -14,6 +14,21 @@ All notable changes to this project will be documented in this file.
 * build: multi-arch `clamav-operator-mcp` image (`build/Dockerfile.mcp`, distroless), `docker-build-mcp`/`docker-push-mcp` targets, dedicated GHCR CI job
 
 
+## [v0.11.1] - 2026-12-04
+
+## 🚀 Features
+
+_No new features_
+
+## 🐛 Bug Fixes
+
+* fix(chart): unblock the MCP pod egress to NodeLocal DNS and the API server (#98) (750b558)
+
+## 🔧 Other Changes
+
+* chore: update CHANGELOG for v0.11.0 (e1dae0f)
+
+
 ## [v0.11.0] - 2026-11-29
 
 ## 🚀 Features
